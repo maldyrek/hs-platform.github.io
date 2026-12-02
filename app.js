@@ -1,5 +1,15 @@
-document.addEventListener('DOMContentLoaded', () => {
-  const currentUser = localStorage.getItem('hs_user');
+// ==========================================
+// KONFIGURACJA SUPABASE (GOTOWE)
+// ==========================================
+const SUPABASE_URL = 'https://zigguuemntpxtorrldne.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_V7vel9JcpoRPDqNe73RCWg_g-uHa86g';
+const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+document.addEventListener('DOMContentLoaded', async () => {
+  // 1. SPRAWDZANIE ZALOGOWANEGO UŻYTKOWNIKA
+  const { data: { user } } = await supabaseClient.auth.getUser();
+  const currentUser = user ? (user.user_metadata?.username || user.email.split('@')[0]) : null;
+
   const nav = document.querySelector('nav');
   if (nav && currentUser) {
     const loginLink = nav.querySelector('a[href="login.html"]');
@@ -7,38 +17,62 @@ document.addEventListener('DOMContentLoaded', () => {
       loginLink.textContent = 'USER: ' + currentUser.toUpperCase();
       loginLink.href = '#';
       loginLink.title = 'Click to logout';
-      loginLink.addEventListener('click', (e) => {
+      loginLink.addEventListener('click', async (e) => {
         e.preventDefault();
         if (confirm('Logout from ' + currentUser + '?')) {
-          localStorage.removeItem('hs_user');
+          await supabaseClient.auth.signOut();
           window.location.reload();
         }
       });
     }
   }
 
+  // 2. LOGOWANIE (login.html)
   const loginForm = document.querySelector('form[action="index.html"]');
   if (loginForm && document.getElementById('password') && !document.getElementById('name')) {
-    loginForm.addEventListener('submit', (e) => {
+    loginForm.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const email = document.getElementById('email').value;
-      const username = email.split('@')[0] || 'Hacker';
-      localStorage.setItem('hs_user', username);
-      window.location.href = 'index.html';
+      const email = document.getElementById('email').value.trim();
+      const password = document.getElementById('password').value;
+
+      const { error } = await supabaseClient.auth.signInWithPassword({ email, password });
+      if (error) {
+        alert('Login failed: ' + error.message);
+      } else {
+        window.location.href = 'index.html';
+      }
     });
   }
 
+  // 3. REJESTRACJA Z BLOKADĄ DUPLIKATÓW (createaccount.html)
   const regForm = document.querySelector('form[action="login.html"]');
   if (regForm && document.getElementById('name')) {
-    regForm.addEventListener('submit', (e) => {
+    regForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const name = document.getElementById('name').value.trim();
-      localStorage.setItem('hs_user', name);
-      alert('Account created for ' + name + '! Logging in...');
-      window.location.href = 'index.html';
+      const email = document.getElementById('email').value.trim();
+      const password = document.getElementById('password').value;
+
+      const { data, error } = await supabaseClient.auth.signUp({
+        email: email,
+        password: password,
+        options: {
+          data: { username: name }
+        }
+      });
+
+      if (error) {
+        alert('Registration error: ' + error.message);
+      } else if (data.user && data.user.identities && data.user.identities.length === 0) {
+        alert('Error: An account with this email already exists!');
+      } else {
+        alert('Account created for ' + name + '! Logging in...');
+        window.location.href = 'index.html';
+      }
     });
   }
 
+  // 4. DODAWANIE PUBLICZNEGO ARTYKUŁU Z OPISEM (add.html)
   const addForm = document.querySelector('form');
   if (addForm && document.getElementById('article-title')) {
     let tags = ['#community'];
@@ -54,36 +88,59 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     }
 
-    addForm.addEventListener('submit', (e) => {
+    addForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const title = document.getElementById('article-title').value.trim();
-      const author = localStorage.getItem('hs_user') || 'Anonymous';
-      const saved = JSON.parse(localStorage.getItem('hs_articles') || '[]');
-      saved.unshift({
+      
+      // Automatyczne wykrycie pola z opisem w formularzu add.html
+      const descField = document.getElementById('article-desc') || 
+                        document.getElementById('description') || 
+                        addForm.querySelector('textarea') || 
+                        addForm.querySelectorAll('input[type="text"]')[1];
+      const description = descField ? descField.value.trim() : 'No description provided.';
+
+      const author = currentUser || 'Anonymous';
+      const verified = !!currentUser;
+
+      const { error } = await supabaseClient.from('articles').insert([{
         title: title,
+        description: description,
         author: author,
-        verified: !!localStorage.getItem('hs_user'),
-        time: 'Just now',
-        comments: '0 Comments',
+        verified: verified,
         tag: tags.join(' ')
-      });
-      localStorage.setItem('hs_articles', JSON.stringify(saved));
-      window.location.href = 'index.html';
+      }]);
+
+      if (error) {
+        alert('Error publishing article: ' + error.message);
+      } else {
+        window.location.href = 'index.html';
+      }
     });
   }
 
+  // 5. POBIERANIE PUBLICZNYCH ARTYKUŁÓW I WYSZUKIWARKA (index.html)
   const searchInput = document.querySelector('.search-box input');
   if (searchInput && !document.getElementById('iso-search')) {
     const firstArticle = document.querySelector('.article');
-    const saved = JSON.parse(localStorage.getItem('hs_articles') || '[]');
-    if (firstArticle && saved.length > 0) {
-      saved.reverse().forEach(art => {
+    
+    const { data: saved, error } = await supabaseClient
+      .from('articles')
+      .select('*')
+      .order('created_at', { ascending: true });
+
+    if (!error && firstArticle && saved && saved.length > 0) {
+      saved.forEach(art => {
         const div = document.createElement('div');
         div.className = 'article';
-        div.innerHTML = '<a href="#" class="article-title">' + art.title + '</a>' +
-          '<div class="article-meta">by <a href="#">' + art.author + '</a> ' +
-          (art.verified ? '<span class="verified">&#10004;</span>' : '') + '<br>' +
-          art.time + ' &bull; ' + art.comments + ' &bull; ' + art.tag + '</div>';
+        const dateStr = new Date(art.created_at).toLocaleDateString();
+        
+        div.innerHTML = `
+          <a href="#" class="article-title">${escapeHTML(art.title)}</a>
+          <p class="article-desc" style="color: #cccccc; margin: 6px 0 8px 0; font-size: 15px;">${escapeHTML(art.description)}</p>
+          <div class="article-meta">by <a href="#">${escapeHTML(art.author)}</a> 
+            ${art.verified ? '<span class="verified">&#10004;</span>' : ''}<br>
+            ${dateStr} &bull; 0 Comments &bull; ${escapeHTML(art.tag)}
+          </div>`;
         firstArticle.parentNode.insertBefore(div, firstArticle);
       });
     }
@@ -96,6 +153,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  // 6. TERMINAL WEBOS
   const terminalBox = document.querySelector('.terminal-box');
   if (terminalBox) {
     terminalBox.innerHTML = '<div>Terminal Hacking Studio Codespace IDE</div>' +
@@ -115,7 +173,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const commands = {
       help: 'Available commands: help, ls, whoami, neofetch, date, iso, clear',
       ls: 'index.html  login.html  createaccount.html  add.html  pages.html  studio.html  academy.html  legal.html  iso.html  404.html  app.js  manifest.json',
-      whoami: () => localStorage.getItem('hs_user') || 'guest@hs-platform',
+      whoami: () => currentUser || 'guest@hs-platform',
       date: () => new Date().toString(),
       iso: 'METAISO.net archive mounted at /iso.html (50 families, 100 releases, SHA-256 verified).',
       neofetch: 'OS: Hacking Studio WebOS 2.8.1 LTS | Kernel: Elephant Engine 2026 | Shell: hs-sh | Host: GitHub Pages'
@@ -129,7 +187,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!raw) return;
 
         const line = document.createElement('div');
-        line.innerHTML = '<span style="color:#b833b8;">$&gt; ' + raw + '</span>';
+        line.innerHTML = '<span style="color:#b833b8;">$&gt; ' + escapeHTML(raw) + '</span>';
         termOutput.appendChild(line);
 
         if (cmd === 'clear') {
@@ -149,6 +207,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  // 7. ACADEMY GROUP
   const academyInput = document.querySelector('input[placeholder="XXXX - XXXX"]');
   if (academyInput) {
     const form = academyInput.closest('form');
@@ -172,3 +231,13 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 });
 
+// Ochrona przed atakami XSS
+function escapeHTML(str) {
+  return String(str).replace(/[&<>'"]/g, tag => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    "'": '&#39;',
+    '"': '&quot;'
+  }[tag]));
+}
